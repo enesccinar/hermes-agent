@@ -223,7 +223,8 @@ def _primary_route_tables_for_current_home():
     """``(this profile's routes, the shared bot's dispatch routes for every profile)`` from ONE
     read of the primary home's routes, so a send is never judged against a satellite table and a
     dispatch table from different reads. ``([], [])`` if this IS the primary home; ``([], None)``
-    if the read fails — no route then lends the shared bot (fail closed)."""
+    if the read fails — no route then lends the shared bot (fail closed). The dispatch table keeps
+    ``bot_profile`` routes: each competes only for its own bot (``ProfileRoute.matches``)."""
     try:
         from hermes_constants import get_default_hermes_root, get_hermes_home
         primary_home = get_default_hermes_root()
@@ -259,7 +260,7 @@ def _primary_route_tables_for_current_home():
                         shared.routes = routes
                     routes = shared.routes
         return ([route for route in routes if route.enabled and shared.profile_dir(route.profile) == current_home],
-                [route for route in routes if route.enabled and route.bot_profile is None])
+                [route for route in routes if route.enabled])
     except Exception:
         logger.debug("primary-gateway profile-route lookup unavailable", exc_info=True)
         return [], None
@@ -346,8 +347,11 @@ class SharedRouteAdapters:
     """
 
     def __init__(self, primary_adapters, routes, dispatch_routes=_READ_DISPATCH_ROUTES,
-                 own_adapters=None, owned=None) -> None:
+                 own_adapters=None, owned=None, bot_adapters=None) -> None:
         self._own = own_adapters
+        # ``bot_profile`` routes are served inbound by THAT secondary profile's bot, so a cron target
+        # they map resolves that bot's live adapter, never the primary's (and vice versa).
+        self._bots = bot_adapters if bot_adapters is not None else {}
         self._owned = (
             owned
             if (owned is None or callable(owned) or isinstance(owned, (set, frozenset, list, tuple, dict)))
@@ -367,8 +371,14 @@ class SharedRouteAdapters:
         owned = self._owned() if callable(self._owned) else self._owned
         return owned if owned is not None else ()
 
+    def _adapters_for_route(self, route):
+        bot_profile = getattr(route, "bot_profile", None)
+        if not bot_profile or bot_profile == "default":
+            return self._primary
+        return self._bots.get(bot_profile) or {}
+
     def __bool__(self) -> bool:
-        return bool(self._primary) and bool(self._routes)
+        return bool(self._routes) and any(self._adapters_for_route(r) for r in self._routes)
 
     def owns(self, platform) -> bool:
         """Whether the profile has a bot of its own on *platform* (connected or not)."""
@@ -388,14 +398,22 @@ class SharedRouteAdapters:
             return default
         if self.owns(platform):
             return self._live_own().get(platform, default)
-        adapter = self._primary.get(platform)
-        return adapter if adapter is not None and self.serves(platform, target) else default
+        for route in self._serving_routes(platform, target):
+            adapter = self._adapters_for_route(route).get(platform)
+            if adapter is not None:
+                return adapter
+        return default
 
     def serves(self, platform, target) -> bool:
         """True when an exact route maps *target* to this profile and dispatch would pick it too;
         the adapter-free half of ``get``, so preflight asks the same question delivery does."""
+        return next(self._serving_routes(platform, target), None) is not None
+
+    def _serving_routes(self, platform, target):
+        """Routes (in table order) that map *target* to this profile and that dispatch would pick.
+        Each is matched as received by its own ``bot_profile``'s bot."""
         if not target or self._dispatch_routes is None or self.owns(platform):
-            return False
+            return
         platform_key = _platform_key(platform)
         chat_id = str(target.get("chat_id") or "") or None
         thread_id = target.get("thread_id")
@@ -423,12 +441,12 @@ class SharedRouteAdapters:
             route_user_id = (
                 str(chat_id) if route.user_id and platform_key == "telegram" else None
             )
-            matched = dict(guild_id=route.guild_id, chat_id=chat_id, thread_id=thread_id, user_id=route_user_id)
+            matched = dict(guild_id=route.guild_id, chat_id=chat_id, thread_id=thread_id, user_id=route_user_id,
+                           adapter_profile=getattr(route, "bot_profile", None))
             if not route.matches(str(route.platform), **matched):
                 continue
             if self._dispatch_winner(route, matched, platform_key).profile == route.profile:
-                return True
-        return False
+                yield route
 
     def _dispatch_winner(self, route, matched, platform_key):
         """The route dispatch would pick for the target ``route`` matched: a chat-only route matches
@@ -443,12 +461,14 @@ class SharedRouteAdapters:
                      if r.matches(str(route.platform), **{**matched, "guild_id": r.guild_id})), route)
 
 
-def shared_route_adapters_for_current_home(primary_adapters, own_adapters=None, owned=None) -> SharedRouteAdapters:
+def shared_route_adapters_for_current_home(primary_adapters, own_adapters=None, owned=None,
+                                           bot_adapters=None) -> SharedRouteAdapters:
     """Cron's view of the primary's bots for the profile being served, with its own routes and the
-    dispatch routes taken from one read; falsy when no route maps here (or the read failed)."""
+    dispatch routes taken from one read; falsy when no route maps here (or the read failed).
+    ``bot_adapters`` (profile -> live adapter map) serves routes naming a ``bot_profile``."""
     routes, dispatch_routes = _primary_route_tables_for_current_home()
     return SharedRouteAdapters(primary_adapters, routes, dispatch_routes=dispatch_routes,
-                               own_adapters=own_adapters, owned=owned)
+                               own_adapters=own_adapters, owned=owned, bot_adapters=bot_adapters)
 
 
 def _resolve_own_adapters(own_adapters):
@@ -458,15 +478,16 @@ def _resolve_own_adapters(own_adapters):
     return own_adapters
 
 
-def cron_delivery_adapters(own_adapters, owned, primary_adapters):
+def cron_delivery_adapters(own_adapters, owned, primary_adapters, bot_adapters=None):
     """The adapter map a secondary profile's cron output leaves through (the tick and the restart-safe
     drain). A credentialless satellite rides the routed primary; a profile with a bot of its own keeps
     it for that platform and still rides the routed primary on the platforms it has no bot on. With no
-    route mapping here (or no primary), only its own adapters."""
-    if not primary_adapters:
+    route mapping here (or no primary), only its own adapters. A ``bot_profile`` route rides that
+    secondary profile's bot from ``bot_adapters``, so the view is built even with no primary bot."""
+    if not primary_adapters and not bot_adapters:
         return _resolve_own_adapters(own_adapters)
     shared = shared_route_adapters_for_current_home(
-        primary_adapters, own_adapters=own_adapters, owned=owned)
+        primary_adapters or {}, own_adapters=own_adapters, owned=owned, bot_adapters=bot_adapters)
     return shared if shared else _resolve_own_adapters(own_adapters)
 
 

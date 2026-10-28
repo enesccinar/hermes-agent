@@ -157,6 +157,42 @@ def test_multiplex_housekeeping_uses_primary_routes_for_credentialless_satellite
     ]
 
 
+def test_multiplex_housekeeping_routes_satellite_through_bot_profile_bot_without_primary_bot(
+    tmp_path, monkeypatch
+):
+    """The only bot belongs to a secondary profile (``bot_profile`` routes): the drain must still
+    hand the satellite a routed view carrying that profile's adapters."""
+    bot_adapters = {"botowner": {"discord": object()}, "secondary": {}}
+    runner = SimpleNamespace(
+        config=SimpleNamespace(multiplex_profiles=True), adapters={}, _profile_adapters=bot_adapters,
+    )
+    calls = []
+    routed = object()
+    monkeypatch.setattr(gateway_run, "_handoff_watch_scopes",
+                        lambda _runner: [(None, None), ("secondary", tmp_path / "secondary")])
+
+    @contextmanager
+    def fake_scope(_home):
+        yield
+
+    def fake_shared(adapters, **kwargs):
+        calls.append(("routed", adapters, kwargs.get("bot_adapters")))
+        return routed
+
+    monkeypatch.setattr(gateway_run, "_profile_runtime_scope", fake_scope)
+    monkeypatch.setattr(sched_preflight, "shared_route_adapters_for_current_home", fake_shared)
+    monkeypatch.setattr(scheduler, "drain_delivery_queue",
+                        lambda adapters, _loop: calls.append(("drain", adapters)))
+
+    gateway_run._drain_restart_safe_cron_deliveries({}, object(), runner)
+
+    assert calls == [
+        ("drain", {}),
+        ("routed", {}, bot_adapters),
+        ("drain", routed),
+    ]
+
+
 def test_primary_drain_delivers_credentialless_satellite_queue_row_through_primary_adapter(
     tmp_path, monkeypatch,
 ):

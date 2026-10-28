@@ -335,7 +335,8 @@ def profile_delivery_adapters(
     else:
         def owned() -> Any:
             return profile_bot_platforms.get(profile_name)
-    return cron_delivery_adapters(own, owned, adapters)
+    # ``bot_profile`` routes ride a SECONDARY profile's bot: pass every live per-profile map.
+    return cron_delivery_adapters(own, owned, adapters, bot_adapters=profile_adapters)
 
 
 def _misfire_grace_minutes() -> float:

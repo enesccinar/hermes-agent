@@ -4161,7 +4161,8 @@ def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
             if profile_name is not None:
                 def _owned(name=profile_name):
                     return (getattr(runner, "_profile_bot_platforms", None) or {}).get(name)
-                profile_adapters = sched_preflight.cron_delivery_adapters(profile_adapters, _owned, adapters)
+                profile_adapters = sched_preflight.cron_delivery_adapters(
+                    profile_adapters, _owned, adapters, bot_adapters=getattr(runner, "_profile_adapters", None))
             cron_scheduler.drain_delivery_queue(profile_adapters, loop)
 
 
