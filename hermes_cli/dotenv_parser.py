@@ -18,6 +18,10 @@ from pathlib import Path
 from typing import Any
 
 
+class LiteralValue(str):
+    """An assignment value taken as is, never ``${VAR}``-expanded (a World secret store value)."""
+
+
 def decode_dotenv_bytes(raw: bytes, *, decode_utf16: bool = True, strip_nul: bool = True) -> str:
     """Decode raw ``.env`` bytes: handle UTF-16 BOM, strip UTF-8 BOM, fall back to latin-1, strip NULs."""
     if decode_utf16 and (raw.startswith(codecs.BOM_UTF16_LE) or raw.startswith(codecs.BOM_UTF16_BE)):
@@ -79,6 +83,8 @@ def resolve_dotenv_assignments(
     from dotenv.variables import parse_variables
 
     def expand(value: str, lookup: Mapping[str, str | None]) -> str:
+        if isinstance(value, LiteralValue):
+            return str(value)
         return "".join(atom.resolve(lookup) for atom in parse_variables(value))
 
     resolved: dict[str, str | None] = {}
@@ -130,7 +136,7 @@ def outside_env_reads(assignments: list[tuple[str, str | None]]) -> dict[str, se
         if value is None:  # bare key (no '='): skipped by resolve_dotenv_assignments, never shadows env
             continue
         reads: set[str] = set()
-        for atom in parse_variables(value):
+        for atom in () if isinstance(value, LiteralValue) else parse_variables(value):
             if isinstance(atom, Variable):
                 reads |= outside.get(atom.name, {atom.name})
         outside[name] = reads

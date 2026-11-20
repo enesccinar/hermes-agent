@@ -156,6 +156,11 @@ def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[
     key = str(env_path)
     if not for_overwrite_check and profiles_run_elsewhere.home_runs_elsewhere(Path(env_path).parent):
         return {}
+    from hermes_cli.world_secrets import read_for_env_path
+
+    world = read_for_env_path(env_path)  # a profile's World scope file stands in for its .env
+    if world is not None:
+        return world
     try:
         with open(env_path, "rb") as handle:
             raw = handle.read()

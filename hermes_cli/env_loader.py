@@ -21,7 +21,8 @@ from hermes_cli.dotenv_parser import (
     dotenv_has_quoted_name as _quoted_name,
     dotenv_multiline,
     parse_dotenv_bindings_text,
-    parse_dotenv_file as _parse_dotenv_file,
+    LiteralValue as _Literal,
+    parse_dotenv_file as _parse_dotenv_text_file,
     resolve_dotenv_assignments as _resolve_dotenv_assignments,
 )
 from hermes_constants import hermes_home_key, is_launch_only_env_key
@@ -127,6 +128,30 @@ def _env_keys_defined_in_dotenv(path: Path) -> set[str]:
     return set(load_env_file(path))
 
 
+def _world_assignments(path: Path) -> list[tuple[str, str | None]] | None:
+    """A profile ``.env``'s World scope values as dotenv assignments, or None when the file is the source."""
+    from hermes_cli.world_secrets import read_for_env_path
+
+    world = read_for_env_path(path)
+    return None if world is None else [(name, _Literal(value)) for name, value in world.items()]
+
+
+def _parse_dotenv_file(path: Path, **kwargs) -> list[tuple[str, str | None]]:
+    """``(name, raw value)`` assignments of one dotenv file, uninterpolated, in file order; a profile
+    ``.env`` whose World scope file exists reads as that file's values (literal, never expanded)."""
+    world = _world_assignments(path)
+    if world is not None:
+        return world
+    return _parse_dotenv_text_file(path, **kwargs)
+
+
+def _home_env_present(path: Path) -> bool:
+    """The profile's ``.env`` layer exists: the file itself or the World scope that replaces it."""
+    from hermes_cli.world_secrets import secrets_file_for_env_path
+
+    return secrets_file_for_env_path(path) is not None or path.exists()
+
+
 def _clear_known_keys_missing_from_dotenv(path: Path) -> None:
     """After ``.env`` loaded with override, delete inherited ``_PROFILE_MANAGED_ENV_KEYS`` it does not
     define. Deliberately NARROW: only keys that change *which provider path* is used.
@@ -134,7 +159,7 @@ def _clear_known_keys_missing_from_dotenv(path: Path) -> None:
     Does **not** run when the ``.env`` file does not exist (bare-profile case, which follows ``#66930`` /
     ``#67027`` semantics).
     """
-    if not path.exists():
+    if not _home_env_present(path):
         return
     defined = _env_keys_defined_in_dotenv(path)
     for key in _PROFILE_MANAGED_ENV_KEYS:
@@ -530,7 +555,7 @@ def resolve_project_dotenv(project_env: Path, home: Path, *, removed: frozenset[
         assignments = _parse_dotenv_file(project_env)
     except OSError:
         return {}
-    override = not user_env.exists()
+    override = not _home_env_present(user_env)
     return {name: value for name, value in
             _resolve_dotenv_assignments(assignments, lookup_env, override=override).items()
             if value is not None and (override or name not in lookup_env)}
@@ -742,7 +767,7 @@ def _bootstrap_env(home: Path | None = None, project_env: Path | None = None, *,
     if not elsewhere and not os.environ.get("OP_SERVICE_ACCOUNT_TOKEN"):
         layers.append((home / ".op.env", False))
     if project_env is not None:
-        layers.append((Path(project_env), elsewhere or not user_env.exists()))
+        layers.append((Path(project_env), elsewhere or not _home_env_present(user_env)))
     try:
         from hermes_cli import managed_scope
 
@@ -1004,8 +1029,8 @@ def load_hermes_dotenv(
     elsewhere = _home_runs_elsewhere(home_path) if home_elsewhere is None else home_elsewhere
     bootstrap_deployment(home_path, project_env_path, home_elsewhere=elsewhere)
 
-    has_user_env = not elsewhere and user_env.exists()
-    if has_user_env:  # normalize formatting / strip NULs before parsing
+    has_user_env = not elsewhere and _home_env_present(user_env)
+    if not elsewhere and user_env.exists():  # normalize formatting / strip NULs before parsing
         _sanitize_env_file_if_needed(user_env)
     if project_env_path and project_env_path.exists():
         _sanitize_env_file_if_needed(project_env_path)
