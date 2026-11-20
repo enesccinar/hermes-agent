@@ -268,7 +268,9 @@ def _env_values(env_path: Path, wanted: Optional[dict[str, str]] = None) -> dict
     routed profiles without leaking launch ``os.environ`` secrets into another profile.
     """
     values: dict[str, str] = {}
-    if not env_path.is_file():
+    from hermes_cli.world_secrets import secrets_file_for_env_path
+    # A profile's World scope file stands in for its .env (resolve_home_dotenv reads it).
+    if secrets_file_for_env_path(env_path) is None and not env_path.is_file():
         return values
     from hermes_cli.env_loader import resolve_home_dotenv  # health: allow PLC0415 -- env_loader is heavy (60+ modules) and this module imports without it
     with contextlib.suppress(Exception):
@@ -480,12 +482,19 @@ def channel_platforms_configured(profile_dir: Path) -> list[str]:
     index = ChannelKeyIndex(profile_dir)
     found: set[str] = set()
     env_path = profile_dir / ".env"
-    if env_path.is_file():
-        for line in env_path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
-            key = _env_key_of_line(line)
-            platform = index.platform_for(key) if key else None
-            if platform and platform != GATEWAY_POLICY_ID:
-                found.add(platform)
+    from hermes_cli.world_secrets import read_for_env_path
+    world = read_for_env_path(env_path)  # a profile's World scope file stands in for its .env
+    if world is not None:
+        env_keys = list(world)
+    elif env_path.is_file():
+        env_keys = [_env_key_of_line(line) for line in
+                    env_path.read_text(encoding="utf-8-sig", errors="replace").splitlines()]
+    else:
+        env_keys = []
+    for key in env_keys:
+        platform = index.platform_for(key) if key else None
+        if platform and platform != GATEWAY_POLICY_ID:
+            found.add(platform)
     config_path = profile_dir / "config.yaml"
     if config_exists(config_path):
         from hermes_cli.config import read_user_config_raw
