@@ -1654,6 +1654,29 @@ If the clock cannot vouch for the window (`unknown` or `assumed` on `/context`),
 
 Every compaction (automatic, prepared, `/compress`, gateway hygiene and the cache-edge one) summarizes the original tool results first, so the summary reads what the tools actually returned. Only after the summary is written does it save each tool result it removed or shortened to `$HERMES_HOME/cache/pruned/`, byte for byte, once, and leave a `— full result: <path>` pointer in its place, so the model can still reach the exact output; short and duplicate results the summary drops are saved too. Planning whether to compact writes nothing, and a summary that fails writes nothing. The committed summary ends with an `Archived tool output` list naming every saved file that would otherwise leave the live context (no kept message and no part of the generated summary still names it), so no file loses its last reference (the retention sweep keeps files a stored message names); an earlier summary's list is not repeated once that summary is stored in `state.db`, where it stays. A shortened result whose file cannot be written (disk full, read-only home) stays whole; one the summary replaces is then kept only by the summary and the original rows in `state.db`, and a warning is logged. The built-in sandboxed backends (docker, modal, ssh, daytona, vercel_sandbox) get the same archive at the path the sandbox reads (see above). On a backend that does not publish `cache/pruned` (plugin backends, a hosted sandbox) tool output is summarized and shortened without an archive: the removed text is gone from the live context (the original rows stay in `state.db`).
 
+## Custom Pricing
+
+Cost estimates come from the provider's own cost report, Hermes's bundled price table, the endpoint's `/models` metadata and models.dev, in that order. A route none of them knows, typically a local router or proxy whose model names are its own aliases (`dev-architect` behind `http://127.0.0.1:20128/v1`), shows cost as unknown, and `hermes insights` counts it as $0. `pricing.overrides` gives such routes your own prices:
+
+```yaml
+pricing:
+  overrides:
+    - model: dev-architect                 # fnmatch pattern on the model name as sent
+      base_url: http://127.0.0.1:20128/v1  # optional; must match the route when given
+      input: 4                             # USD per million tokens
+      output: 20
+      cache_read: 0.2
+      cache_write: 5
+      # request: 0.001                     # optional, per API call
+    - model: dev-*
+      input: 2
+      output: 10
+      cache_read: 0.2
+      cache_write: 2.5
+```
+
+The first matching entry wins over every other source, including the included-in-subscription guess and fast-tier repricing, and the cost is shown as estimated with source `user_override`. A rate you leave out stays unknown rather than free: a call with cache-read tokens and no `cache_read` rate is reported as unknown. Malformed entries (no `model`, a negative or non-numeric rate) are skipped with a warning in the log.
+
 ## Auxiliary Models
 
 Hermes uses "auxiliary" models for side tasks like image analysis, browser screenshot analysis, session-title generation, and context compression. By default (`auxiliary.*.provider: "auto"`), Hermes routes every auxiliary task to your **main chat model** — the same provider/model you picked in `hermes model`. You don't need to configure anything to get started, but be aware that on expensive reasoning models (Opus, MiniMax M2.7, etc.) auxiliary tasks add meaningful cost. If you want cheap-and-fast side tasks regardless of your main model, set `auxiliary.<task>.provider` and `auxiliary.<task>.model` explicitly (for example, Gemini Flash on OpenRouter for vision). (Web extraction is not an auxiliary task: `web_extract` and browser snapshots truncate long content deterministically and store the full text for `read_file` paging — no LLM involved.)

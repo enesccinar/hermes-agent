@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fnmatch
 import logging
 import re
 from dataclasses import dataclass, fields, replace
@@ -642,10 +643,68 @@ def _models_dev_pricing_entry(route: BillingRoute) -> Optional[PricingEntry]:
     )
 
 
+_OVERRIDE_RATE_KEYS = (
+    ("input", "input_cost_per_million"), ("output", "output_cost_per_million"),
+    ("cache_read", "cache_read_cost_per_million"), ("cache_write", "cache_write_cost_per_million"),
+    ("request", "request_cost"),
+)
+
+
+def _same_base_url(a: str, b: str) -> bool:
+    return a.strip().rstrip("/").lower() == b.strip().rstrip("/").lower()
+
+
+def _user_pricing_override(model_name: str, base_url: Optional[str]) -> Optional[PricingEntry]:
+    """The first ``pricing.overrides`` entry in config.yaml matching this model, as a PricingEntry.
+
+    For routes no price source knows: a local router or proxy whose model names are its own aliases
+    (``dev-architect`` behind ``http://127.0.0.1:20128/v1``), or a negotiated contract. Each entry:
+    ``model`` (an fnmatch pattern on the model name as sent), optional ``base_url`` (must match the
+    route's when given), and USD rates ``input``/``output``/``cache_read``/``cache_write`` per million
+    tokens plus an optional per-call ``request``. A rate left out stays unknown, so tokens in that
+    bucket make the cost unknown rather than free. Malformed entries are skipped with a warning.
+    """
+    try:
+        from hermes_cli.config import load_config_readonly
+        overrides = ((load_config_readonly() or {}).get("pricing") or {}).get("overrides") or []
+    except Exception:  # health: allow BLE001 -- an unreadable config must never break cost accounting; logged with traceback
+        logger.debug("pricing.overrides unreadable; using the normal price lookup", exc_info=True)
+        return None
+    if not isinstance(overrides, list):
+        return None
+    model = (model_name or "").strip()
+    for index, item in enumerate(overrides):
+        if not isinstance(item, dict) or not isinstance(item.get("model"), str) or not item["model"].strip():
+            logger.warning("pricing.overrides[%d] skipped: needs a `model` pattern", index)
+            continue
+        if not fnmatch.fnmatchcase(model, item["model"].strip()):
+            continue
+        want_url = item.get("base_url")
+        if want_url and not (base_url and _same_base_url(str(want_url), base_url)):
+            continue
+        rates: dict[str, Decimal] = {}
+        for key, field_name in _OVERRIDE_RATE_KEYS:
+            if item.get(key) is None:
+                continue
+            value = _to_decimal(item[key])
+            if value is None or isinstance(item[key], bool) or not value.is_finite() or value < 0:
+                logger.warning("pricing.overrides[%d] skipped: %s must be a number >= 0", index, key)
+                rates = {}
+                break
+            rates[field_name] = value
+        if not rates:
+            continue
+        return PricingEntry(**rates, source="user_override", pricing_version="config:pricing.overrides")
+    return None
+
+
 def get_pricing_entry(
     model_name: str, provider: Optional[str] = None, base_url: Optional[str] = None,
     api_key: Optional[str] = None,
 ) -> Optional[PricingEntry]:
+    override = _user_pricing_override(model_name, base_url)
+    if override:
+        return override
     route = resolve_billing_route(model_name, provider=provider, base_url=base_url)
     if route.billing_mode == "subscription_included":
         return _INCLUDED_ENTRY
@@ -808,21 +867,24 @@ def estimate_usage_cost(
     if reported is not None:
         return reported
     route = resolve_billing_route(model_name, provider=provider, base_url=base_url)
-    if route.billing_mode == "subscription_included":
+    # A configured override is the user's own price for this route and wins over every
+    # inferred one, including the included-in-subscription guess and fast-tier repricing.
+    override = _user_pricing_override(model_name, base_url)
+    if override is None and route.billing_mode == "subscription_included":
         return CostResult(
             amount_usd=_ZERO, status="included", source="none", label="included",
             pricing_version="included-route", notes=(_INCLUDED_NOTE,),
         )
 
-    entry = get_pricing_entry(model_name, provider=provider, base_url=base_url, api_key=api_key)
-    if route.provider == "anthropic" and _served_fast(usage):
+    entry = override or get_pricing_entry(model_name, provider=provider, base_url=base_url, api_key=api_key)
+    if override is None and route.provider == "anthropic" and _served_fast(usage):
         entry = _anthropic_fast_mode_entry(route.model)
         if not entry:
             return _unknown_cost("official_docs_snapshot", "fast-mode pricing unavailable for model")
     served_tier = _served_openai_tier(usage)
     if served_tier == "fast" and route.model in GPT62_MODEL_IDS:
         served_tier = "priority"
-    if route.provider == "openai" and served_tier in {"ultrafast", "priority"}:
+    if override is None and route.provider == "openai" and served_tier in {"ultrafast", "priority"}:
         served_entry = _openai_served_tier_entry(route.model, served_tier)
         if served_entry:
             entry = served_entry
