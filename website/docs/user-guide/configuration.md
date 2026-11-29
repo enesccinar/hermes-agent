@@ -1479,6 +1479,29 @@ prompt_caching:
 
 The 1h tier writes at 2x the base input price (5m writes at 1.25x) and only pays off when your turns are more than five minutes apart — otherwise every tool result is written at the dearer rate for retention nobody uses. `"auto"` picks the tier per session from who paces it: `1h` for sessions a person types into (CLI, TUI, Desktop, Telegram/Discord/Slack and the other messaging platforms), `5m` for machine-paced ones (subagents, cron, `hermes -q` one-shots, webhooks, Kanban workers, the API server, tool-invoked and batch runs). On an install where interactive sessions are parked and resumed through the day, `auto` cut the interactive cache-write bill by roughly 40% while leaving fan-out subagent spend untouched. Delegated subagents are always clamped to `5m`, whatever the setting.
 
+## Custom Pricing
+
+Cost estimates come from the provider's own cost report, Hermes's bundled price table, the endpoint's `/models` metadata and models.dev, in that order. A route none of them knows, typically a local router or proxy whose model names are its own aliases (`dev-architect` behind `http://127.0.0.1:20128/v1`), shows cost as unknown, and `hermes insights` counts it as $0. `pricing.overrides` gives such routes your own prices:
+
+```yaml
+pricing:
+  overrides:
+    - model: dev-architect                 # fnmatch pattern on the model name as sent
+      base_url: http://127.0.0.1:20128/v1  # optional; must match the route when given
+      input: 4                             # USD per million tokens
+      output: 20
+      cache_read: 0.2
+      cache_write: 5
+      # request: 0.001                     # optional, per API call
+    - model: dev-*
+      input: 2
+      output: 10
+      cache_read: 0.2
+      cache_write: 2.5
+```
+
+The first matching entry wins over every other source, including the included-in-subscription guess and fast-tier repricing, and the cost is shown as estimated with source `user_override`. A rate you leave out stays unknown rather than free: a call with cache-read tokens and no `cache_read` rate is reported as unknown. Malformed entries (no `model`, a negative or non-numeric rate) are skipped with a warning in the log.
+
 ## Auxiliary Models
 
 Hermes uses "auxiliary" models for side tasks like image analysis, browser screenshot analysis, session-title generation, and context compression. By default (`auxiliary.*.provider: "auto"`), Hermes routes every auxiliary task to your **main chat model** — the same provider/model you picked in `hermes model`. You don't need to configure anything to get started, but be aware that on expensive reasoning models (Opus, MiniMax M2.7, etc.) auxiliary tasks add meaningful cost. If you want cheap-and-fast side tasks regardless of your main model, set `auxiliary.<task>.provider` and `auxiliary.<task>.model` explicitly (for example, Gemini Flash on OpenRouter for vision). (Web extraction is not an auxiliary task: `web_extract` and browser snapshots truncate long content deterministically and store the full text for `read_file` paging — no LLM involved.)
