@@ -478,9 +478,9 @@ def test_idle_permits_are_reclaimed_from_a_peer_instance(db):
 def test_peak_is_bounded_across_many_database_files(tmp_path):
     """Read connections must be capped for the PROCESS, not just per file."""
     from hermes_state import SessionDB, _READ_POOL_MAX
-    from hermes_state_readpool import _READ_POOL_PROCESS_MAX
+    from hermes_state_readpool import DEFAULT_READ_POOL_PROCESS_MAX
 
-    n_files = (_READ_POOL_PROCESS_MAX // _READ_POOL_MAX) + 2
+    n_files = (DEFAULT_READ_POOL_PROCESS_MAX // _READ_POOL_MAX) + 2
     dbs = []
     try:
         for i in range(n_files):
@@ -498,9 +498,9 @@ def test_peak_is_bounded_across_many_database_files(tmp_path):
                     break
                 held.append((d, conn))
 
-        assert len(held) <= _READ_POOL_PROCESS_MAX, (
+        assert len(held) <= DEFAULT_READ_POOL_PROCESS_MAX, (
             f"{len(held)} read connections open across {n_files} files; the "
-            f"process ceiling is {_READ_POOL_PROCESS_MAX}. Per-file bounds "
+            f"process ceiling is {DEFAULT_READ_POOL_PROCESS_MAX}. Per-file bounds "
             f"alone let the descriptor cost grow with the profile count."
         )
         assert len(held) > _READ_POOL_MAX, (
@@ -508,9 +508,9 @@ def test_peak_is_bounded_across_many_database_files(tmp_path):
             "multiplexed gateway serves every profile from the writer lock"
         )
         total_live = sum(_live_count(d.db_path) for d in dbs)
-        assert total_live <= _READ_POOL_PROCESS_MAX + n_files, (
+        assert total_live <= DEFAULT_READ_POOL_PROCESS_MAX + n_files, (
             f"{total_live} live connections process-wide (ceiling "
-            f"{_READ_POOL_PROCESS_MAX} read + {n_files} writers)"
+            f"{DEFAULT_READ_POOL_PROCESS_MAX} read + {n_files} writers)"
         )
 
         for d, conn in held:
@@ -518,7 +518,7 @@ def test_peak_is_bounded_across_many_database_files(tmp_path):
     finally:
         for d in dbs:
             d.close()
-        assert hermes_state_readpool._process_read_permits.acquire(blocking=False), (
+        assert hermes_state_readpool._process_read_permits.try_acquire(), (
             "close() stranded a process permit"
         )
         hermes_state_readpool._process_read_permits.release()
@@ -528,12 +528,12 @@ def test_peak_is_bounded_across_many_database_files(tmp_path):
 def test_idle_connections_are_reclaimed_across_database_files(tmp_path):
     """A quiet profile's idle connections must not starve the busy one."""
     from hermes_state import SessionDB, _READ_POOL_MAX
-    from hermes_state_readpool import _READ_POOL_PROCESS_MAX
+    from hermes_state_readpool import DEFAULT_READ_POOL_PROCESS_MAX
 
     quiet = []
     try:
         # Saturate the process ceiling with IDLE connections on other files.
-        for i in range(_READ_POOL_PROCESS_MAX // _READ_POOL_MAX):
+        for i in range(DEFAULT_READ_POOL_PROCESS_MAX // _READ_POOL_MAX):
             d = SessionDB(db_path=tmp_path / f"q{i}" / "state.db")
             quiet.append(d)
             conns = [d._checkout_read_conn() for _ in range(_READ_POOL_MAX)]

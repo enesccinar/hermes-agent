@@ -942,6 +942,11 @@ class GatewayStartupMixin:
                     _sigusr2, file=self._open_faulthandler_log(), all_threads=True, chain=False,
                 )
 
+    def _start_apply_state_read_pool_max(self) -> None:
+        """Size the process-wide state.db read-connection ceiling from ``gateway.state_read_pool_max``."""
+        from hermes_state_readpool import set_process_read_ceiling
+        set_process_read_ceiling(self.config.state_read_pool_max)
+
     async def _start_log_startup_environment(self) -> None:
         """Bind the gateway loop, disarm the startup watchdog, and log the startup environment."""
         try:
@@ -1706,6 +1711,7 @@ class GatewayStartupMixin:
     async def _start_impl(self) -> bool:
         logger.info("Starting Hermes Gateway...")
         self._start_install_faulthandler()
+        self._start_apply_state_read_pool_max()
         await self._start_log_startup_environment()
         if await self._abort_startup_if_shutdown_requested():
             return True
