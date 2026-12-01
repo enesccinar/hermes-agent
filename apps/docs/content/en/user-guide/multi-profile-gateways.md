@@ -831,6 +831,15 @@ An agent whose `state.db` cannot be opened is **parked** — logged as
 agent keeps booting; fix the store and re-run `hermes profile create` or wait
 for the periodic rescan.
 
+Every served agent has its own `state.db`, and the multiplexer caps the read
+connections it keeps open across all of them (24 by default, a few agents'
+worth). Past the cap a read first closes another agent's idle connection, so
+a multiplexer serving many agents spends its reads churning connections. Set
+`gateway.state_read_pool_max` to about 3–4 per served agent, for example
+`hermes config set gateway.state_read_pool_max 128` for 35 agents, and
+restart the gateway. Opens are still refused when the process nears its
+open-file limit.
+
 ### Routing shared-bot chats to agents (`profile_routes`) [#routing-shared-bot-chats-to-profiles-profile_routes]
 
 Multiplexing selects an agent per **credential** (each agent's own bot
