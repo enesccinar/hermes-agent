@@ -19,6 +19,7 @@ from gateway.shutdown_watchdog import (
     DEFAULT_LOOP_WATCHDOG_MAX_STRIKES,
     DEFAULT_LOOP_WATCHDOG_TIMEOUT_S,
 )
+from hermes_state_readpool import DEFAULT_READ_POOL_PROCESS_MAX
 from utils import fast_safe_load, is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -639,6 +640,10 @@ class GatewayConfig:
     loop_watchdog_probe_interval_s: float = DEFAULT_LOOP_WATCHDOG_INTERVAL_S
     loop_watchdog_probe_timeout_s: float = DEFAULT_LOOP_WATCHDOG_TIMEOUT_S
     loop_watchdog_max_strikes: int = DEFAULT_LOOP_WATCHDOG_MAX_STRIKES
+    # Read connections this process keeps open across every profile's state.db. The default fits a few
+    # profiles; a multiplexer serving many saturates it and every read first closes another profile's
+    # idle connection. The descriptor-headroom gate still applies above it.
+    state_read_pool_max: int = DEFAULT_READ_POOL_PROCESS_MAX
     # What happens when the LAST messaging adapter goes down. ``exit`` (default) shuts the gateway
     # down with the failure verdict so a supervising service manager (systemd/launchd) restarts it;
     # ``stay_alive`` keeps the process running and leaves recovery to the reconnect watcher — for
@@ -661,7 +666,8 @@ class GatewayConfig:
         "on_all_adapters_down",
         "room_link_url", "systemd_watchdog_seconds", "loop_watchdog",
         "loop_watchdog_probe_interval_s", "loop_watchdog_probe_timeout_s",
-        "loop_watchdog_max_strikes", "unauthorized_dm_behavior", "unauthorized_dm_decline_message",
+        "loop_watchdog_max_strikes", "state_read_pool_max", "unauthorized_dm_behavior",
+        "unauthorized_dm_decline_message",
     )
 
     def __post_init__(self) -> None:
@@ -748,6 +754,9 @@ class GatewayConfig:
         max_strikes = _coerce_int(pick("loop_watchdog_max_strikes"), DEFAULT_LOOP_WATCHDOG_MAX_STRIKES)
         if not 1 <= max_strikes <= 1000:
             max_strikes = DEFAULT_LOOP_WATCHDOG_MAX_STRIKES
+        state_read_pool_max = _coerce_int(pick("state_read_pool_max"), DEFAULT_READ_POOL_PROCESS_MAX)
+        if not 1 <= state_read_pool_max <= 4096:
+            state_read_pool_max = DEFAULT_READ_POOL_PROCESS_MAX
 
         systemd_watchdog_seconds = coerce_systemd_watchdog_seconds(
             pick("systemd_watchdog_seconds"), key_label("systemd_watchdog_seconds")
@@ -796,6 +805,7 @@ class GatewayConfig:
             loop_watchdog_probe_interval_s=bounded_float("loop_watchdog_probe_interval_s", DEFAULT_LOOP_WATCHDOG_INTERVAL_S, 1.0, 3600.0),
             loop_watchdog_probe_timeout_s=bounded_float("loop_watchdog_probe_timeout_s", DEFAULT_LOOP_WATCHDOG_TIMEOUT_S, 1.0, 600.0),
             loop_watchdog_max_strikes=max_strikes,
+            state_read_pool_max=state_read_pool_max,
             on_all_adapters_down=on_all_adapters_down,
             max_concurrent_sessions=max_concurrent_sessions,
             unauthorized_dm_behavior=_normalize_choice(data.get("unauthorized_dm_behavior"), UNAUTHORIZED_DM_BEHAVIORS, "pair"),
