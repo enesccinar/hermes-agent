@@ -129,6 +129,9 @@ def profile_lifecycle(command: str, args) -> bool:
     else:
         print(f"Profile '{name}' stopped, but serving was not confirmed: {ack_failure(answer)}.")
         print("The host retries on its next rescan (within 30s). Check gateway status.")
+    # The host process kept running: this reconnects the profile with the code it already imported.
+    print("This restarted only this profile inside the host gateway; code and plugin changes need a host restart:")
+    print("  hermes -p default gateway restart --all")
     return True
 
 

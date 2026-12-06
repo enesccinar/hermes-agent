@@ -90,6 +90,8 @@ def test_cli_lifecycle_orders_marker_before_socket(homes, monkeypatch, capsys, v
     output = capsys.readouterr().out
     assert {'stop': "Profile 'worker' parked; its bots and cron are stopped.",
             'start': "Profile 'worker' served", 'restart': "Profile 'worker' restarted"}[verb] in output
+    # A profile restart keeps the host process (and its imported code); it says how to restart the host.
+    assert ("hermes -p default gateway restart --all" in output) is (verb == 'restart')
 
 
 def test_restart_after_stop_unparks_and_serves_the_profile(homes, monkeypatch, capsys):
