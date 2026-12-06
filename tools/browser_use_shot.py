@@ -21,6 +21,10 @@ from typing import Any, Callable
 # one on Browser Use cloud never does. jpeg on the same hidden tab answers in a few seconds.
 PNG_DEADLINE_S = 10.0
 JPEG_DEADLINE_S = 60.0
+# The harness waits 5 s for its daemon on every call that names no timeout. On heavy pages (many network and DOM
+# events) the daemon answers later than that, so Runtime.evaluate and friends fail although the page is fine. A call
+# made with that default waits at least this long; calls that pass their own timeout (screenshots) keep it.
+IPC_DEFAULT_FLOOR_S = 30.0
 _HARNESS_MODULE = "browser_harness.helpers"
 _log = logging.getLogger("hermes_browser_use_shot")
 
@@ -133,6 +137,16 @@ def _activation_check(mode: str) -> Callable[[], bool]:
     return (lambda: True) if mode == ACTIVATE_ALWAYS else (lambda: False)
 
 
+def make_send(send: Callable[..., Any], default: float) -> Callable[..., Any]:
+    """The harness's ``_send`` with its default response timeout raised to ``IPC_DEFAULT_FLOOR_S``."""
+    def _send(req, response_timeout=default):
+        if response_timeout == default:
+            response_timeout = max(default, IPC_DEFAULT_FLOOR_S)
+        return send(req, response_timeout=response_timeout)
+    _send.hermes_ipc_floor = True
+    return _send
+
+
 def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
     """Rebind the helpers on the ``browser_harness.helpers`` module before ``browser_harness.run`` star-imports
     them, so the agent's code, the harness's step tracer and recorder all see these. Activation is for
@@ -140,6 +154,9 @@ def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
     screenshots, so new tabs and hidden tabs being captured are brought to the front; on a user's own
     Chrome the harness deliberately leaves the visible tab alone. ``activate`` is an ``ACTIVATE_*`` mode."""
     check = _activation_check(activate)
+    send = getattr(helpers, "_send", None)
+    if callable(send) and not getattr(send, "hermes_ipc_floor", False):
+        helpers._send = make_send(send, getattr(helpers, "DEFAULT_IPC_RESPONSE_TIMEOUT_SECONDS", 5.0))
     if _is_harness_helper(helpers.capture_screenshot):
         helpers.capture_screenshot = make_capture_screenshot(helpers.cdp, helpers.current_tab,
                                                              activate_hidden=check)
