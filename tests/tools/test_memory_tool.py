@@ -149,6 +149,68 @@ class TestMemoryFileLockPermissions:
         assert outside.read_text(encoding="utf-8") == "do not touch"
 
 
+class TestSharedMemoryFileLock:
+    """Profiles that link USER.md to one shared file must serialize on one lock."""
+
+    def _shared(self, tmp_path, monkeypatch, root=None):
+        monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda **_: root or tmp_path)
+        shared = tmp_path / "shared" / "USER.md"
+        shared.parent.mkdir()
+        shared.write_text("", encoding="utf-8")
+        dirs = []
+        for name in ("a", "b"):
+            d = tmp_path / "profiles" / name / "memories"
+            d.mkdir(parents=True)
+            (d / "USER.md").symlink_to(shared)
+            dirs.append(d)
+        return shared, dirs
+
+    def test_linked_file_inside_root_shares_the_lock_beside_the_real_file(self, tmp_path, monkeypatch):
+        shared, (a, b) = self._shared(tmp_path, monkeypatch)
+        lock = shared.parent / "USER.md.lock"
+        assert MemoryStore._lock_path_for(a / "USER.md") == lock.resolve()
+        assert MemoryStore._lock_path_for(b / "USER.md") == lock.resolve()
+        assert MemoryStore._lock_path_for(tmp_path / "MEMORY.md") == tmp_path / "MEMORY.md.lock"
+
+    def test_link_leaving_the_root_keeps_the_local_lock(self, tmp_path, monkeypatch):
+        root = tmp_path / "profiles"
+        _, (a, _b) = self._shared(tmp_path, monkeypatch, root=root)
+        assert MemoryStore._lock_path_for(a / "USER.md") == a / "USER.md.lock"
+        dangling = tmp_path / "dangling.md"
+        dangling.symlink_to(tmp_path / "missing.md")
+        assert MemoryStore._lock_path_for(dangling) == tmp_path / "dangling.md.lock"
+
+    def test_concurrent_writers_through_links_lose_nothing(self, tmp_path, monkeypatch):
+        import threading
+        from tools import memory_tool
+
+        shared, dirs = self._shared(tmp_path, monkeypatch)
+        current = threading.local()
+        monkeypatch.setattr(memory_tool, "get_memory_dir", lambda: current.dir)
+        errors = []
+
+        def writer(d, tag):
+            current.dir = d
+            try:
+                store = MemoryStore(user_char_limit=100_000)
+                store.load_from_disk()
+                for i in range(15):
+                    store.add("user", f"{tag} fact {i}")
+            except Exception as e:  # pragma: no cover - surfaced below
+                errors.append(e)
+
+        threads = [threading.Thread(target=writer, args=(d, t)) for d, t in zip(dirs, ("alpha", "beta"))]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join()
+        assert not errors
+        text = shared.read_text(encoding="utf-8")
+        missing = [f"{t} fact {i}" for t in ("alpha", "beta") for i in range(15) if f"{t} fact {i}" not in text]
+        assert not missing
+        assert all((d / "USER.md").is_symlink() for d in dirs)
+
+
 class TestMemoryStoreAdd:
     def test_add_entry(self, store):
         result = store.add("memory", "Python 3.12 project")
