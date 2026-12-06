@@ -4166,6 +4166,13 @@ def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
             cron_scheduler.drain_delivery_queue(profile_adapters, loop)
 
 
+def _housekeeping_ledger_retry(runner, loop) -> None:
+    """Run the runner's ledger retry pass on its loop; bounded so a wedged loop cannot hold the thread."""
+    future = safe_schedule_threadsafe(runner._retry_waiting_ledger_rows(), loop)
+    if future is not None:
+        future.result(timeout=30)
+
+
 def _start_gateway_housekeeping(
     stop_event: threading.Event, adapters=None, loop=None, interval: int = 60, cron_provider=None, runner=None,
     cron_thread=None,
@@ -4194,6 +4201,9 @@ def _start_gateway_housekeeping(
         (60, "Media cache cleanup", housekeeping_media_caches),
         (60, "Paste sweep", housekeeping_paste_sweep)]
     # Low disk + auto-prune undecided: ask on the home channel (two syscalls; snoozed per post).
+    if runner is not None and loop is not None:
+        # Delivery-ledger rows no timer or reconnect will pick up (cron sends queued after a reconnect).
+        chores.append((1, "Delivery ledger retry", lambda: _housekeeping_ledger_retry(runner, loop)))
     chores.append((1, "Auto-prune low-disk prompt", lambda: maybe_post_auto_prune_prompt(runner, loop)))
     if cron_provider is not None:
         chores.append((5, "Misfire catch-up sweep", lambda: _housekeeping_misfire_catch_up(getattr(runner, "_cron_provider", cron_provider), adapters, loop)))
