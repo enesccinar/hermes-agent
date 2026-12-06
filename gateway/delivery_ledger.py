@@ -59,6 +59,19 @@ _RUNTIME_RETRYABLE_ERRORS = frozenset({"send_path_degraded"})
 _RETRY_BACKOFF_SECONDS = (30.0, 120.0)
 assert len(_RETRY_BACKOFF_SECONDS) == MAX_ATTEMPTS - 1
 
+# A cron payload whose send failed on a network error raised before any request left the host (DNS, a
+# refused or unreachable connection) was never seen by the platform, so retrying it cannot duplicate.
+# Such a row is stored as ``cron_network:<error>`` and retried 1, 5 and 15 minutes after each failure;
+# a DNS outage on the host can outlast the reply backoff above by far. After the last one it is
+# abandoned and the gateway logs it as not delivered.
+CRON_NETWORK_PREFIX = "cron_network:"
+_CRON_NETWORK_RETRY_SECONDS = (60.0, 300.0, 900.0)
+assert len(_CRON_NETWORK_RETRY_SECONDS) == MAX_ATTEMPTS
+_NEVER_SENT_RE = re.compile(
+    r"clientconnectordnserror|nodename nor servname|name or service not known|temporary failure in name "
+    r"resolution|getaddrinfo failed|no address associated with hostname|connection refused|"
+    r"connectionrefusederror|network is unreachable|no route to host", re.IGNORECASE)
+
 # A final send the platform refused with flood control is the other transient case: a 429 means the
 # refused request was never accepted, and the platform said how long to wait. Adapters fail such sends
 # closed as ``flood_control:<seconds>`` on purpose (#91969) so that this ledger owns the wait instead of
@@ -96,6 +109,16 @@ def _raw_flood_wait(text: str) -> Optional[float]:
 def is_reconnect_only(error: Any) -> bool:
     """True for a row that only an adapter reconnect may retry (no timer, no backoff)."""
     return str(error or "").strip().lower() in _RUNTIME_RETRYABLE_ERRORS
+
+
+def is_never_sent_network_error(error: Any) -> bool:
+    """True for a send error raised before the request left the host (see ``CRON_NETWORK_PREFIX``).
+    A disconnect or timeout mid-send is not one: the platform may already have the message."""
+    return bool(_NEVER_SENT_RE.search(str(error or "")))
+
+
+def is_cron_network_error(error: Any) -> bool:
+    return str(error or "").startswith(CRON_NETWORK_PREFIX)
 
 
 def is_flood_error(error: Any) -> bool:
@@ -157,6 +180,11 @@ def retry_not_before(updated_at: Any, last_error: Any, attempts: Any) -> Optiona
     sweep after a restart, which is a real recovery signal."""
     if is_flood_error(last_error):
         return flood_not_before(updated_at, last_error)
+    if is_cron_network_error(last_error):
+        spent = int(attempts or 0)
+        if spent >= len(_CRON_NETWORK_RETRY_SECONDS):
+            return None
+        return _failed_stamp(updated_at) + _CRON_NETWORK_RETRY_SECONDS[spent]
     text = str(last_error or "").strip().lower()
     if is_reconnect_only(text):
         return _failed_stamp(updated_at)
@@ -319,6 +347,11 @@ def mark_failed(obligation_id: str, error: str = "") -> None:
     _update_state(obligation_id, "failed", error=error)
 
 
+def mark_abandoned(obligation_id: str, error: str = "") -> None:
+    """Out of retries: kept briefly for inspection, then pruned like any terminal row."""
+    _update_state(obligation_id, "abandoned", error=error)
+
+
 def release_runtime_claim(obligation_id: str, error: str = "") -> bool:
     """Return an unsent runtime claim to ``failed`` without spending an attempt.
 
@@ -358,6 +391,8 @@ def _claimed_row(oid, session_key, platform, chat_id, thread_id, content, attemp
     restart marker default. ``last_error`` is the row's pre-claim error, carried so a runtime claim that is
     released unsent goes back to ``failed`` with the same error and keeps its retry eligibility."""
     marker = FLOOD_MARKER if flood else (RECONNECTED_MARKER if runtime else None)
+    if is_cron_network_error(last_error):
+        needs_marker, marker = False, None  # never reached the platform: no duplicate to warn about
     return {"obligation_id": oid, "session_key": session_key, "platform": platform, "chat_id": chat_id,
             "thread_id": thread_id, "content": content, "needs_marker": needs_marker,
             **({"marker": marker} if needs_marker and marker else {}), "profile": profile,
@@ -503,6 +538,26 @@ def sweep_failed_for_runtime(platform: str, now: Optional[float] = None, *,
                                             attempts, adapter_profile, needs_marker=True, runtime=True,
                                             flood=is_flood_error(last_error), last_error=last_error))
     return claimed
+
+
+def reconnect_waiting(now: Optional[float] = None) -> list[tuple[str, str]]:
+    """``(platform, profile)`` of this process's failed reconnect-only rows still inside their budget.
+    No timer covers them (see ``pending_retries``) and the reconnect sweep only runs when an adapter
+    reconnects, so a row queued after the reconnect (a cron send rejected while the adapter was coming
+    back) would wait for the next restart; the gateway's housekeeping replays these once the adapter is
+    connected again."""
+    now, (pid, started) = now if now is not None else time.time(), _owner_stamp()
+    if started is None:
+        return []
+    with _DB_LOCK, _transaction() as conn:
+        rows = conn.execute(
+            """SELECT platform, adapter_profile, last_error, attempts, created_at
+               FROM delivery_obligations
+               WHERE state='failed' AND owner_pid IS ? AND owner_started_at IS ?""", (pid, started)).fetchall()
+    return sorted({(platform, adapter_profile or "default")
+                   for platform, adapter_profile, last_error, attempts, created_at in rows
+                   if is_reconnect_only(last_error) and attempts < MAX_ATTEMPTS
+                   and (now - created_at) <= STALE_AFTER_SECONDS})
 
 
 def pending_retries(now: Optional[float] = None) -> list[dict[str, Any]]:
