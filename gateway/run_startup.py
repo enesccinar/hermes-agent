@@ -465,6 +465,29 @@ class GatewayStartupMixin:
         for row in await asyncio.to_thread(pending_retries):
             self._schedule_flood_redelivery(row["platform"], profile=row["profile"])
 
+    async def _retry_waiting_ledger_rows(self) -> int:
+        """Housekeeping: arm timers for rows waiting on a backoff (cron network retries included), and
+        replay reconnect-only rows whose adapter is connected now. Those have no timer and the reconnect
+        sweep runs only on a reconnect, so one queued after it would wait for the next restart."""
+        from gateway.delivery_ledger import ledger_enabled, reconnect_waiting
+        if not await asyncio.to_thread(ledger_enabled):
+            return 0
+        with _log_suppressed(logging.DEBUG, "arming ledger timers failed", exc_info=True):
+            await self._arm_flood_timers_for_waiting_rows()
+        sent = 0
+        for platform_value, profile in await asyncio.to_thread(reconnect_waiting):
+            try:
+                platform = Platform(platform_value)
+            except Exception:
+                continue
+            owner = None if profile == "default" else profile
+            adapter = self._authorization_adapter(platform, owner)
+            # Only a connected, healthy adapter: a send that fails again would spend the row's budget.
+            if adapter is None or not getattr(adapter, "is_connected", False) or getattr(adapter, "send_path_degraded", False):
+                continue
+            sent += await self._redeliver_failed_obligations_for_platform(platform, profile=owner)
+        return sent
+
     async def _redeliver_claimed_obligations(self, claimed: list) -> int:
         """Redeliver final responses for claimed rows (network half of the split): runs inside the
         bounded boot-send task, so a flood-limited send can be abandoned by the restore gate without
@@ -472,7 +495,9 @@ class GatewayStartupMixin:
         # No early return on an empty claim: the boot sweep may have ADOPTED flood-refused rows that are
         # not due yet, and those still need their timer armed below.
         try:
-            from gateway.delivery_ledger import RECOVERED_MARKER, mark_delivered, mark_failed
+            from gateway.delivery_ledger import (
+                CRON_NETWORK_PREFIX, MAX_ATTEMPTS, RECOVERED_MARKER, is_cron_network_error, is_reconnect_only,
+                mark_abandoned, mark_delivered, mark_failed)
         except Exception:
             logger.debug("delivery ledger import failed", exc_info=True)
             return 0
@@ -503,9 +528,17 @@ class GatewayStartupMixin:
                         row["platform"], row["chat_id"], row["obligation_id"], row["attempts"],
                     )
                 else:
-                    await asyncio.to_thread(
-                        mark_failed, row["obligation_id"], str(getattr(result, "error", "") or "send failed")
-                    )
+                    error = str(getattr(result, "error", "") or "send failed")
+                    if is_cron_network_error(row.get("last_error")) and not is_reconnect_only(error):
+                        # A cron payload on its network retry timer keeps that timer until it runs out.
+                        if row["attempts"] >= MAX_ATTEMPTS:
+                            await asyncio.to_thread(mark_abandoned, row["obligation_id"], error)
+                            logger.warning(
+                                "Cron delivery to %s:%s not delivered after %d retries (obligation %s): %s",
+                                row["platform"], row["chat_id"], row["attempts"], row["obligation_id"], error)
+                            continue
+                        error = CRON_NETWORK_PREFIX + error
+                    await asyncio.to_thread(mark_failed, row["obligation_id"], error)
         # Whatever is still waiting on a flood penalty or a retry backoff (adopted at boot, skipped as not
         # yet due, refused again just now) gets a timer, so no rejected reply waits for the next restart.
         with _log_suppressed(logging.DEBUG, "arming flood redelivery timers failed", exc_info=True):
