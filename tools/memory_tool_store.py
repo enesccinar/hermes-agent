@@ -261,7 +261,7 @@ class MemoryStore:
         still be atomically replaced."""
         from tools import memory_tool as _mt  # fcntl/msvcrt live (and are patched) there
         fcntl, msvcrt = _mt.fcntl, _mt.msvcrt
-        lock_path = path.with_suffix(path.suffix + ".lock")
+        lock_path = MemoryStore._lock_path_for(path)
         from hermes_constants import mkdir_under_hermes_home
 
         mkdir_under_hermes_home(lock_path.parent)
@@ -296,6 +296,23 @@ class MemoryStore:
             finally:
                 with suppress(OSError):
                     _flock(True)
+
+    @staticmethod
+    def _lock_path_for(path: Path) -> Path:
+        """The lock for *path*: beside the real file when *path* is a link to a file inside the Hermes
+        root, so profiles that share one memory file through links also share one lock (otherwise two
+        profiles writing at once can each read the old text and one write is lost). Anything else,
+        including a link that leaves the Hermes root or cannot be resolved, keeps the lock beside *path*."""
+        local = path.with_suffix(path.suffix + ".lock")
+        if not path.is_symlink():
+            return local
+        try:
+            from hermes_constants import get_default_hermes_root
+            real = path.resolve(strict=True)
+            real.relative_to(get_default_hermes_root().resolve())
+        except (OSError, RuntimeError, ValueError):
+            return local
+        return real.with_suffix(real.suffix + ".lock")
 
     @staticmethod
     def _path_for(target: str) -> Path:
