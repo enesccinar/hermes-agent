@@ -325,3 +325,44 @@ def test_live_sessions_ask_yes_no_on_a_terminal(monkeypatch, capsys, answer):
             guards.refuse_while_sessions_live(verb, args, host_home="/h", profile="coder")
         assert "Cancelled" in capsys.readouterr().out
     assert asked == [False]
+
+
+def _guard_with_live_work(monkeypatch, tmp_path):
+    """The guard module against one home whose gateway answers ``active-work`` and records every verb."""
+    from gateway import control_socket
+    from hermes_cli import gateway_lifecycle_guards as guards
+    sent: list = []
+
+    def _query(home, verb, **kw):
+        sent.append((verb, kw.get("params")))
+        if verb == "active-work":
+            return _WORK
+        if verb == "interrupt-restart-wait":
+            return {"armed": True, "grace_s": kw["params"]["grace_s"]}
+        return None
+
+    monkeypatch.setattr(control_socket, "query_gateway_control", _query)
+    monkeypatch.setattr(guards, "_candidate_homes", lambda system=False: [tmp_path])
+    return guards, sent
+
+
+def test_confirmed_restart_arms_the_short_interrupt_grace(monkeypatch, tmp_path, capsys):
+    guards, sent = _guard_with_live_work(monkeypatch, tmp_path)
+    guards.refuse_while_sessions_live("restart", SimpleNamespace(system=False, interrupt=True))
+    assert ("interrupt-restart-wait", {"grace_s": guards.RESTART_INTERRUPT_GRACE_S}) in sent
+    assert "Live work gets 30s to finish, then it is interrupted." in capsys.readouterr().out
+
+
+def test_stop_and_profile_restart_do_not_arm_the_grace(monkeypatch, tmp_path):
+    guards, sent = _guard_with_live_work(monkeypatch, tmp_path)
+    guards.refuse_while_sessions_live("stop", SimpleNamespace(system=False, interrupt=True))
+    guards.refuse_while_sessions_live("restart", SimpleNamespace(system=False, interrupt=True),
+                                      host_home=tmp_path, profile="cinar")
+    assert not [s for s in sent if s[0] == "interrupt-restart-wait"]
+
+
+def test_unconfirmed_restart_arms_nothing(monkeypatch, tmp_path):
+    guards, sent = _guard_with_live_work(monkeypatch, tmp_path)
+    with pytest.raises(SystemExit):
+        guards.refuse_while_sessions_live("restart", SimpleNamespace(system=False, interrupt=False))
+    assert not [s for s in sent if s[0] == "interrupt-restart-wait"]

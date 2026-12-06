@@ -2147,3 +2147,29 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
     async def wait_for_shutdown(self) -> None:
         """Wait for shutdown signal."""
         await self._shutdown_event.wait()
+
+
+RESTART_INTERRUPT_ARM_SECONDS = 120.0
+
+
+def arm_restart_interrupt(runner, grace_s: float) -> float:
+    """Record that the operator confirmed interrupting live work for the next restart: its wait for idle
+    gives in-flight work ``grace_s``, then forces the restart. Expires unless a restart
+    starts (or is already waiting) within ``RESTART_INTERRUPT_ARM_SECONDS``."""
+    import time as _time
+    grace = max(0.0, min(float(grace_s), 600.0))
+    runner._restart_interrupt = (grace, _time.monotonic() + RESTART_INTERRUPT_ARM_SECONDS)
+    return grace
+
+
+def restart_interrupt_grace(runner):
+    """The armed grace in seconds, or None when nothing is armed or the arm expired."""
+    import time as _time
+    armed = getattr(runner, "_restart_interrupt", None)
+    if not armed:
+        return None
+    grace, expires = armed
+    if _time.monotonic() > expires and not getattr(runner, "_restart_task_started", False):
+        runner._restart_interrupt = None
+        return None
+    return grace

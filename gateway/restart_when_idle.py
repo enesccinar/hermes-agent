@@ -204,8 +204,10 @@ async def await_idle(runner) -> bool:
 
     ``agent.restart_after_turn_timeout`` is a warning interval: each time it elapses with work
     still live, a WARNING names every unit and the wait continues. Wedged chat turns (no activity
-    past ``agent.gateway_timeout``) and restart-safe external cron runs never hold it.
+    past ``agent.gateway_timeout``) and restart-safe external cron runs never hold it. An armed
+    operator interrupt (``arm_restart_interrupt``) forces the restart once its grace elapses.
     """
+    from gateway.run_shutdown import restart_interrupt_grace
     force = getattr(runner, "_restart_force_event", None)
     if force is None:
         force = runner._restart_force_event = asyncio.Event()
@@ -218,8 +220,16 @@ async def await_idle(runner) -> bool:
     started = loop.time()
     next_warn = started + warn_every
     last_status = 0.0
+    interrupt_at = None
     while not _idle(runner):
         now = loop.time()
+        grace = restart_interrupt_grace(runner)
+        if grace is not None and (interrupt_at is None or now + grace < interrupt_at):
+            # The operator confirmed interrupting the live work (`hermes gateway restart --yes`).
+            interrupt_at = now + grace
+            logger.warning("Restart will interrupt live work in %.0fs: the operator confirmed it", grace)
+        if interrupt_at is not None and now >= interrupt_at:
+            force.set()
         if now >= next_warn:
             logger.warning(
                 "Restart still waiting after %.0fs; live work is NOT interrupted (only a forced "
