@@ -77,3 +77,32 @@ def active_work_verb(runner, loop) -> Callable[[], dict[str, Any]]:
         return {**box[0], "pid": os.getpid()}
 
     return _handler
+
+
+def interrupt_restart_wait_verb(runner, loop) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """``interrupt-restart-wait``: `hermes gateway restart --yes` (or a confirmed prompt) arms a short grace,
+    so the restart interrupts live work after ``grace_s`` instead of waiting the full after-turn timeout."""
+
+    def _handler(params: dict[str, Any]) -> dict[str, Any]:
+        from gateway.run_shutdown import arm_restart_interrupt
+
+        try:
+            grace = float(params.get("grace_s", 30))
+        except (TypeError, ValueError):
+            grace = 30.0
+        box: list[float] = []
+        done = threading.Event()
+
+        def _arm() -> None:
+            try:
+                box.append(arm_restart_interrupt(runner, grace))
+            finally:
+                done.set()
+
+        loop.call_soon_threadsafe(_arm)
+        if not done.wait(timeout=5.0) or not box:
+            raise RuntimeError("interrupt-restart-wait: the gateway loop did not answer")
+        return {"armed": True, "grace_s": box[0], "restart_waiting": bool(getattr(runner, "_restart_task_started", False)),
+                "pid": os.getpid()}
+
+    return _handler

@@ -94,16 +94,35 @@ def _work_lines(verb: str, home: Path, work: dict[str, Any], flag_hint: str) -> 
     return lines
 
 
+RESTART_INTERRUPT_GRACE_S = 30.0
+
+
+def _arm_restart_interrupt(verb: str, homes: list[Path], profile: Optional[str]) -> None:
+    """A confirmed host restart interrupts live work: tell the gateway, so its after-turn wait gives the work
+    a short grace instead of waiting up to ``restart_after_turn_timeout`` (default 30 min). A profile restart
+    under a host only unserves that profile, so it has no restart wait to shorten."""
+    if verb != "restart" or profile:
+        return
+    from gateway.control_socket import query_gateway_control
+
+    for home in homes:
+        answer = query_gateway_control(home, "interrupt-restart-wait", params={"grace_s": RESTART_INTERRUPT_GRACE_S})
+        if isinstance(answer, dict) and answer.get("armed"):
+            print(f"  Live work gets {answer.get('grace_s', RESTART_INTERRUPT_GRACE_S):.0f}s to finish, then it is interrupted.")
+            return
+
+
 def refuse_while_sessions_live(verb: str, args, *, host_home: Optional[Path] = None, profile: Optional[str] = None) -> None:
     """Exit 1 naming the live work unless ``--interrupt`` was passed; with it, say what is interrupted.
     ``host_home``/``profile``: a served profile's stop/restart unserves only that profile in the host,
     so only its work counts."""
+    homes = [Path(host_home)] if profile else _candidate_homes(getattr(args, "system", False))
     if profile:
         hint = f"hermes -p {profile} gateway {{verb}} {INTERRUPT_FLAG}"
         # No answer (control socket down) proceeds: the park marker path exists for exactly that host.
         lines = refusal_lines(verb, [Path(host_home)], profile=profile, flag_hint=hint)
     else:
-        lines = refusal_lines(verb, _candidate_homes(getattr(args, "system", False)))
+        lines = refusal_lines(verb, homes)
     if not lines:
         return
     from hermes_cli.gateway import print_error, print_warning
@@ -112,6 +131,7 @@ def refuse_while_sessions_live(verb: str, args, *, host_home: Optional[Path] = N
         print_warning(lines[0].replace(f"Refusing to {verb} the gateway", f"--yes: {verb} proceeds"))
         for line in lines[1:-2]:
             print(line)
+        _arm_restart_interrupt(verb, homes, profile)
         return
     if sys.stdin.isatty() and sys.stdout.isatty():
         from hermes_cli.cli_output import prompt_yes_no
@@ -120,6 +140,7 @@ def refuse_while_sessions_live(verb: str, args, *, host_home: Optional[Path] = N
         for line in lines[1:-2]:
             print(line)
         if prompt_yes_no(f"Interrupt them and {verb} the gateway?", default=False):
+            _arm_restart_interrupt(verb, homes, profile)
             return
         print(f"  Cancelled: the gateway was not {'stopped' if verb == 'stop' else 'restarted'}.")
         sys.exit(1)
