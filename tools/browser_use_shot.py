@@ -11,6 +11,7 @@ from Hermes and touches the harness only through the helpers module it is given.
 from __future__ import annotations
 
 import base64
+import inspect
 import io
 import logging
 import os
@@ -21,6 +22,10 @@ from typing import Any, Callable
 # one on Browser Use cloud never does. jpeg on the same hidden tab answers in a few seconds.
 PNG_DEADLINE_S = 10.0
 JPEG_DEADLINE_S = 60.0
+# The harness waits 5 s for its daemon on every call that names no timeout. On heavy pages (many network and DOM
+# events) the daemon answers later than that, so Runtime.evaluate and friends fail although the page is fine. A call
+# made with that default waits at least this long; calls that pass their own timeout (screenshots) keep it.
+IPC_DEFAULT_FLOOR_S = 30.0
 _HARNESS_MODULE = "browser_harness.helpers"
 _log = logging.getLogger("hermes_browser_use_shot")
 
@@ -152,6 +157,23 @@ def make_cdp(cdp: Callable[..., Any], log_path: str) -> Callable[..., Any]:
     return tracked_cdp
 
 
+def make_send(send: Callable[..., Any], default: float) -> Callable[..., Any]:
+    """The harness's ``_send`` with its default response timeout raised to ``IPC_DEFAULT_FLOOR_S``."""
+    def _send(req, response_timeout=default):
+        if response_timeout == default:
+            response_timeout = max(default, IPC_DEFAULT_FLOOR_S)
+        return send(req, response_timeout=response_timeout)
+    _send.hermes_ipc_floor = True
+    return _send
+
+
+def _takes_response_timeout(fn: Any) -> bool:
+    try:
+        return "response_timeout" in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+
+
 def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
     """Rebind the helpers on the ``browser_harness.helpers`` module before ``browser_harness.run`` star-imports
     them, so the agent's code, the harness's step tracer and recorder all see these. Activation is for
@@ -162,6 +184,9 @@ def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
     if log_path and callable(getattr(helpers, "cdp", None)):
         helpers.cdp = make_cdp(helpers.cdp, log_path)
     check = _activation_check(activate)
+    send = getattr(helpers, "_send", None)
+    if callable(send) and not getattr(send, "hermes_ipc_floor", False) and _takes_response_timeout(send):
+        helpers._send = make_send(send, getattr(helpers, "DEFAULT_IPC_RESPONSE_TIMEOUT_SECONDS", 5.0))
     if _is_harness_helper(helpers.capture_screenshot):
         helpers.capture_screenshot = make_capture_screenshot(helpers.cdp, helpers.current_tab,
                                                              activate_hidden=check)

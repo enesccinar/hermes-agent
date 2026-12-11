@@ -171,3 +171,26 @@ def test_autospawn_route_activates_only_when_the_harness_actually_reached_cloud(
     assert result.get("success") is True, result.get("stderr") or result
     activations = [c["targetId"] for c in calls if c["method"] == "Target.activateTarget"]
     assert activations == (["T1", "T2"] if daemon_kind == "cloud" else []), calls
+
+
+def test_default_ipc_wait_is_raised_and_explicit_ones_are_kept():
+    """Heavy pages make the harness daemon answer after its 5 s default: calls that name no timeout wait longer,
+    screenshot deadlines stay as they were."""
+    from tools import browser_use_shot as shot
+    seen = []
+
+    def send(req, response_timeout=5.0):
+        seen.append(response_timeout)
+        return {"result": {}}
+
+    def cdp(method, session_id=None, _response_timeout=5.0, **params):
+        return helpers._send({"method": method}, response_timeout=_response_timeout)
+
+    helpers = SimpleNamespace(_send=send, DEFAULT_IPC_RESPONSE_TIMEOUT_SECONDS=5.0, cdp=cdp,
+                              capture_screenshot=lambda *a, **k: None, new_tab=lambda *a, **k: None, current_tab=dict)
+    shot.install(helpers)
+    shot.install(helpers)  # a second install doesn't wrap twice
+    helpers.cdp("Runtime.evaluate")
+    helpers._send({"meta": "drain_events"})
+    helpers.cdp("Page.captureScreenshot", _response_timeout=shot.PNG_DEADLINE_S)
+    assert seen == [shot.IPC_DEFAULT_FLOOR_S, shot.IPC_DEFAULT_FLOOR_S, shot.PNG_DEADLINE_S]
