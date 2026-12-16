@@ -9,6 +9,7 @@ Inspired by OpenAI Codex's Smart Approvals guardian subagent.
 """
 
 import logging
+import re
 import time
 from approval import context as _ctx
 from approval.detection.patterns import _scan_shell
@@ -32,6 +33,22 @@ _SYSTEM_PROMPT = (
     "Respond with exactly one word: APPROVE, DENY, or ESCALATE"
 )
 _VERDICTS = {"APPROVE": "approve", "DENY": "deny"}
+_VERDICT_WORDS = re.compile(r"\b(APPROVED?|DENY|DENIED|ESCALATED?)\b")
+
+
+def _parse_verdict(answer: str) -> str:
+    """The guardian's verdict from its (upper-cased, stripped) answer: 'approve' | 'deny' | 'escalate'.
+
+    APPROVE counts only as the whole answer. A leading DENY or ESCALATE still counts when the model adds an
+    explanation after it, as many models do despite "exactly one word": a verbose answer may tighten the verdict but
+    never loosen it. An answer naming more than one verdict escalates."""
+    if answer.strip(" .!`*\"'") in _VERDICTS:
+        return _VERDICTS[answer.strip(" .!`*\"'")]
+    named = {w[:3] for w in _VERDICT_WORDS.findall(answer)}  # APP, DEN, ESC
+    lead = re.match(r"[\s`*\"'#>-]*(DENY|ESCALATE)\b", answer)
+    if lead and named == {lead.group(1)[:3]}:
+        return "deny" if lead.group(1) == "DENY" else "escalate"
+    return "escalate"
 
 
 def _next_comment(text: str, start: int = 0) -> int | None:
@@ -215,7 +232,10 @@ def _smart_approve(command: str, description: str) -> str:
             logger.warning("Smart approvals: guardian returned an empty answer "
                            "(finish_reason=%s), escalating", finish_reason)
             return "escalate"
-        return _VERDICTS.get(answer, "escalate")
+        verdict = _parse_verdict(answer)
+        if answer not in _VERDICTS and verdict != "escalate":
+            logger.debug("Smart approvals: read %s from a verbose guardian answer", verdict)
+        return verdict
     except Exception as e:
         # WARNING, not DEBUG: a failed/blocked guardian call is a real event
         # the operator needs to see (the hang was invisible at DEBUG).
