@@ -25,6 +25,17 @@ if TYPE_CHECKING:
     from cli import HermesCLI
 
 
+def _print_query_label(console, label: str) -> None:
+    """Print the one-shot prompt label; the prompt is literal text, never Rich markup.
+
+    Reviewer prompts carry strings like ``[/:id]`` that Rich would parse as closing tags
+    and raise ``MarkupError`` before the first turn.
+    """
+    from rich.markup import escape
+
+    console.print(f"[bold blue]{escape(t('cli.single_query.query_label'))}[/] {escape(label)}")
+
+
 def _int_or(value, default: int) -> int:
     """``int(value)``, or ``default`` when it does not parse."""
     try:
@@ -576,7 +587,7 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
         # No welcome banner (~420 ms cold); session id / resume hint come from _print_exit_summary().
         _query_label = query or ("[image attached]" if single_query_images else "")
         if _query_label:
-            cli.console.print(f"[bold blue]{t('cli.single_query.query_label')}[/] {_query_label}")
+            _print_query_label(cli.console, _query_label)
         cli._show_security_advisories()
         # Same author contract as `-Q`: a spawner that sets HERMES_TURN_AUTHOR names who wrote this run's
         # prompts. Consumed before the first turn so tool subprocesses never inherit it; every turn of
