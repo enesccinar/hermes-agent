@@ -14,6 +14,7 @@ import sys
 import time
 from agent.i18n import t
 from agent.interrupt_compat import request_hard_interrupt
+from hermes_cli.gateway_tools_notify import gateway_store
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,17 @@ logger = logging.getLogger("cli")
 
 if TYPE_CHECKING:
     from cli import HermesCLI
+
+
+def _print_query_label(console, label: str) -> None:
+    """Print the one-shot prompt label; the prompt is literal text, never Rich markup.
+
+    Reviewer prompts carry strings like ``[/:id]`` that Rich would parse as closing tags
+    and raise ``MarkupError`` before the first turn.
+    """
+    from rich.markup import escape
+
+    console.print(f"[bold blue]{escape(t('cli.single_query.query_label'))}[/] {escape(label)}")
 
 
 def _int_or(value, default: int) -> int:
@@ -51,7 +63,7 @@ def _interrupt_agent_for_signal(agent, signum) -> None:
 
 
 def _run_kanban_goal_loop_q(cli: HermesCLI, first_response: str, run_turn=None, log=None) -> None:
-    """Drive a kanban goal_mode worker through ``goals.run_kanban_goal_loop`` after its first turn.
+    """Drive a kanban goal_mode worker through ``hermes_cli.goals.run_kanban_goal_loop`` after its first turn.
 
     ``run_turn`` defaults to the bare ``-Q`` turn (final answer only). The ``-q`` worker path
     passes ``cli.chat`` so every follow-up turn keeps the tool activity feed that the Kanban
@@ -68,7 +80,7 @@ def _run_kanban_goal_loop_q(cli: HermesCLI, first_response: str, run_turn=None, 
 
     from hermes_cli import kanban_db as _kb
     from hermes_cli import kanban_db_connect as _kbc
-    from hermes_cli.goals import run_kanban_goal_loop as _run_loop, DEFAULT_MAX_TURNS as _DEF_TURNS
+    from hermes_cli.goals import DEFAULT_MAX_TURNS as _DEF_TURNS, run_kanban_goal_loop as _run_loop
 
     # Goal text = title + body (the acceptance criteria the judge evaluates against).
     with _kbc.connect_closing() as conn:
@@ -287,6 +299,7 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
                     getattr(cli, "session_id", "") or "",
                     _follow_up,
                     owns_event=getattr(cli, "_owns_process_notification", None),
+                    include_delegations=gateway_store(cli) is None,
                     linger_budget=quiet_notify_linger_seconds(),
                 )
             finally:
@@ -576,7 +589,7 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
         # No welcome banner (~420 ms cold); session id / resume hint come from _print_exit_summary().
         _query_label = query or ("[image attached]" if single_query_images else "")
         if _query_label:
-            cli.console.print(f"[bold blue]{t('cli.single_query.query_label')}[/] {_query_label}")
+            _print_query_label(cli.console, _query_label)
         cli._show_security_advisories()
         # Same author contract as `-Q`: a spawner that sets HERMES_TURN_AUTHOR names who wrote this run's
         # prompts. Consumed before the first turn so tool subprocesses never inherit it; every turn of

@@ -265,7 +265,7 @@ class TestSourceNameIndexing:
                     _td("mcp__slack__post_message", "Post a message.")]
             catalog = build_catalog(defs)
             # The prefix is in no document, so it can never match or rank.
-            assert all("mcp" not in e._tokens for e in catalog)
+            assert all("mcp" not in e.fields for e in catalog)
             hits = search_catalog(catalog, "message")
             assert [h.name for h in hits] == ["mcp__slack__post_message"]
         finally:
@@ -274,9 +274,9 @@ class TestSourceNameIndexing:
 
 
     def test_unknown_token_returns_nothing(self):
-        """A query whose tokens no document carries admits nothing. An unknown token beside
-        answerable ones does not gate; the rarest answerable token does. The old
-        name-substring fallback ("hub" -> github_*) stays gone; the substring path
+        """A token no document carries is the query's rarest token, so it gates and nothing
+        is admitted: an empty group, not `limit` tools sharing a common word. The old
+        name-substring fallback ("hub" -> github_*) is gone with it; the substring path
         admitted tools that matched no query token at all."""
         from tools.registry import registry
 
@@ -290,8 +290,7 @@ class TestSourceNameIndexing:
             catalog = build_catalog(defs)
             assert search_catalog(catalog, "zzzz") == []
             assert search_catalog(catalog, "hub") == []
-            assert [h.name for h in search_catalog(catalog, "create zzzz issue")] == [
-                "github_create_issue"]
+            assert search_catalog(catalog, "create zzzz issue") == []
         finally:
             for n in names:
                 registry.deregister(n)
