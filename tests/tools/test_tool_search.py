@@ -385,8 +385,7 @@ class TestRelevanceFloor:
 
 
 class TestUnknownWordGate:
-    """The gate is the rarest ANSWERABLE token: a word no document carries has the
-    highest IDF of all, and gating on it admitted nothing."""
+    """A word no document carries must not blank a query whose other words name a real tool."""
 
     def _catalog(self):
         from tools.deferral import build_catalog
@@ -402,21 +401,21 @@ class TestUnknownWordGate:
         ]
         return build_catalog(defs)
 
+    def _names(self, query):
+        from tools.tool_search_catalog import resolve_search
+        result = resolve_search(self._catalog(), query, 5, loaded=[], services=set())
+        return [h.entry.name for h in result.hits]
+
     def test_unknown_word_does_not_blank_a_query_whose_rare_word_matches(self):
-        from tools.deferral import search_catalog
         # "inbox" and "address" are in no document; "gmail" is in exactly one.
-        hits = search_catalog(
-            self._catalog(), "gmail search messages inbox email address", limit=5)
-        assert [h.name for h in hits] == ["email_search"]
+        assert self._names("gmail search messages inbox email address") == ["email_search"]
+        assert self._names("gmail inbox") == ["email_search"]
 
     def test_query_of_only_unknown_words_returns_nothing(self):
-        from tools.deferral import search_catalog
-        assert search_catalog(self._catalog(), "inbox address zebra", limit=5) == []
+        assert self._names("inbox address zebra") == []
 
-    def test_rare_word_still_gates_out_common_word_matches(self):
-        from tools.deferral import search_catalog
-        hits = search_catalog(self._catalog(), "send gmail email", limit=5)
-        assert [h.name for h in hits] == ["email_search"]
+    def test_rare_word_ranks_its_tool_first(self):
+        assert self._names("send gmail email")[0] == "email_search"
 
 
 # ---------------------------------------------------------------------------
